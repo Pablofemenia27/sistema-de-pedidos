@@ -1,0 +1,192 @@
+function enviarPedido() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const hojaPedido = ss.getSheetByName("PEDIDO");
+  const hojaHistorial = ss.getSheetByName("martin"); // 🔁 CAMBIO de 'naval' a 'martin'
+
+  const urlPlanillaCentral = "https://docs.google.com/spreadsheets/d/12R5whrixXfqIK_-ENnTX9_K-xDPj9PpAo8sPN4HVJpE/edit";
+  const idPlanillaCentral = urlPlanillaCentral.match(/[-\w]{25,}/)[0];
+  const planillaCentral = SpreadsheetApp.openById(idPlanillaCentral);
+  const hojaGlobalPedidos = planillaCentral.getSheetByName("PEDIDOS");
+  if (!hojaGlobalPedidos) {
+    SpreadsheetApp.getUi().alert("❌ ERROR: No se encontró la hoja 'PEDIDOS' en la planilla central.");
+    Logger.log("❌ La hoja 'PEDIDOS' no fue encontrada.");
+    return;
+  } else {
+    Logger.log("✅ Hoja 'PEDIDOS' encontrada correctamente en la planilla central.");
+  }
+
+  const empresa = hojaPedido.getRange("C2").getValue();
+  const cliente = hojaPedido.getRange("C5").getValue();
+  const tipoFactura = hojaPedido.getRange("F5").getValue();
+  const fecha = hojaPedido.getRange("K1").getValue();
+  const observaciones = hojaPedido.getRange("B25").getValue();
+  const vendedor = "Martin"; // 🔁 CAMBIO de "Naval" a "Martin"
+
+  if (!empresa || !cliente) {
+    SpreadsheetApp.getUi().alert("⚠️ Debe completar la Empresa y el Cliente antes de enviar el pedido.");
+    return;
+  }
+
+  if (!fecha || !(fecha instanceof Date)) {
+    SpreadsheetApp.getUi().alert("⚠️ Debe ingresar una fecha válida en la celda K1.");
+    return;
+  }
+
+  const fechaStr = Utilities.formatDate(fecha, "GMT-3", "yyyyMMdd");
+  const prefijoID = `MAR-${fechaStr}-`;
+
+  const datosHistorial = hojaHistorial.getDataRange().getValues();
+  const numerosExistentes = datosHistorial
+    .map(row => row[5])
+    .filter(id => typeof id === "string" && id.startsWith(prefijoID))
+    .map(id => {
+      const partes = id.split("-");
+      return partes.length === 3 ? parseInt(partes[2]) : null;
+    })
+    .filter(n => !isNaN(n));
+
+  const siguienteNumero = (numerosExistentes.length > 0 ? Math.max(...numerosExistentes) : 0) + 1;
+  const idPedido = `${prefijoID}${String(siguienteNumero).padStart(3, "0")}`;
+  hojaPedido.getRange("J5").setValue(idPedido); // AJUSTADO
+
+  const datosProductos = hojaPedido.getRange("A8:L24").getValues();
+  const filasFinales = [];
+
+  datosProductos.forEach((fila, index) => {
+  const filaActual = 8 + index;
+  const codGestion = fila[0];
+  const codProveedor = fila[1];
+  const descripcion = fila[2];
+  const usarPrecioEspecial = fila[4] === true;
+  const precioNeto = usarPrecioEspecial ? fila[5] : fila[3];
+  const iva = fila[6];
+  const precioUnit = fila[7];
+  const unXBulto = fila[8];
+  const cantBulto = fila[9];
+  const totalFinal = fila[10];
+
+if (codGestion && codProveedor && descripcion) {
+  // 🔽 🔽 NUEVO BLOQUE: capturar costo neto desde hoja BASE
+  const hojaBase = ss.getSheetByName("BASE");
+  const baseDatos = hojaBase.getDataRange().getValues();
+  let costoNeto = "";
+
+  for (let i = 0; i < baseDatos.length; i++) {
+    if (baseDatos[i][0] === codGestion) {
+      costoNeto = baseDatos[i][4]; // Columna E = índice 4
+      break;
+    }
+  }
+  // 🔼 🔼 FIN BLOQUE NUEVO
+
+  filasFinales.push([
+    empresa,
+    cliente,
+    tipoFactura,
+    fecha,
+    vendedor,
+    idPedido,
+    observaciones,
+    codGestion,
+    codProveedor,
+    descripcion,
+    precioNeto,
+    iva,
+    precioUnit,
+    unXBulto,
+    cantBulto,
+    totalFinal,
+    costoNeto // NUEVA COLUMNA AL FINAL
+  ]);
+}
+if (filasFinales.length === 0) {
+  SpreadsheetApp.getUi().alert("⚠️ No se detectaron productos válidos para enviar.");
+  return;
+}
+
+// Insertar una columna vacía (columna M) en cada fila para respetar el salto
+const filasFinalesConColumnaM = filasFinales.map(fila => {
+  const nuevaFila = [...fila];           // copia completa de la fila
+  nuevaFila.splice(12, 0, "");           // inserta una celda vacía en la columna M (índice 12)
+  return nuevaFila;
+});
+
+
+// Obtener filas destino
+const ultimaFilaColA = hojaGlobalPedidos.getRange("A:A").getValues().filter(String).length;
+const filaCentral = ultimaFilaColA + 1;
+const filaHistorial = hojaHistorial.getLastRow() + 1;
+
+// Escribir en la planilla central (hoja PEDIDOS) y hoja del historial del vendedor (naval)
+hojaGlobalPedidos.getRange(filaCentral, 1, filasFinalesConColumnaM.length, filasFinalesConColumnaM[0].length).setValues(filasFinalesConColumnaM);
+hojaHistorial.getRange(filaHistorial, 1, filasFinalesConColumnaM.length, filasFinalesConColumnaM[0].length).setValues(filasFinalesConColumnaM);
+
+  const carpetaMartin = DriveApp.getFolderById("1mLk8OSvztWntoUOBiSjvYMW-ZWeHJnfn");
+  const nombreArchivo = `Pedido - ${idPedido}.pdf`;
+  const pdfBlob = crearPDFdeRango(hojaPedido, "PEDIDO", "A1:K28", nombreArchivo); // AJUSTADO
+  carpetaMartin.createFile(pdfBlob);
+
+  // Limpieza y reseteo de fórmulas
+  hojaPedido.getRange("C5").clearContent();  // cliente
+  hojaPedido.getRange("H5").clearContent();  // tipo de factura
+  hojaPedido.getRange("K1").clearContent();  // fecha
+  hojaPedido.getRange("J5").clearContent();  // id pedido
+  hojaPedido.getRange("B8:B17").clearContent();
+  hojaPedido.getRange("E8:E17").clearContent();
+  hojaPedido.getRange("F8:F17").clearContent();
+  hojaPedido.getRange("J8:J17").clearContent();
+  hojaPedido.getRange("B25").clearContent();
+for (let i = 8; i <= 17; i++) {
+  hojaPedido.getRange("H" + i).setFormula(`=IF(A${i}="","",D${i}*(1+G${i}/100))`);
+}
+SpreadsheetApp.getUi().alert(`✅ Pedido ${idPedido} enviado correctamente`);
+
+function crearPDFdeRango(hoja, nombreHoja, rango, nombreArchivo) {
+  const hojaId = hoja.getSheetId();
+  const idArchivo = SpreadsheetApp.getActiveSpreadsheet().getId();
+  const exportUrl = `https://docs.google.com/spreadsheets/d/${idArchivo}/export?format=pdf&gid=${hojaId}&range=${rango}&portrait=false&size=A4&top_margin=0.5&bottom_margin=0.5&left_margin=0.5&right_margin=0.5&horizontal_alignment=CENTER&sheetnames=false&printtitle=false&gridlines=false&fzr=false`;
+
+  const opciones = {
+    headers: { Authorization: `Bearer ${ScriptApp.getOAuthToken()}` }
+  };
+
+  const respuesta = UrlFetchApp.fetch(exportUrl, opciones);
+  return respuesta.getBlob().setName(nombreArchivo);
+}
+
+function onEdit(e) {
+  const hoja = e.range.getSheet();
+  const fila = e.range.getRow();
+  const col = e.range.getColumn();
+
+  if (hoja.getName().toUpperCase() !== "PEDIDO") return;
+
+  // 🟢 Detectar "OK" para enviar el pedido
+  if (e.range.getA1Notation() === "K23" && typeof e.value === "string" && e.value.trim().toUpperCase() === "OK") {
+    hoja.getRange("K24").setValue("⏳ Procesando pedido...");
+    try {
+      enviarPedido();
+      hoja.getRange("K24").setValue("✅ Pedido enviado correctamente");
+    } catch (error) {
+      hoja.getRange("K24").setValue("❌ Error: " + error.message);
+    }
+    hoja.getRange("K23").clearContent();
+    return;
+  }
+
+  // 🔄 Gestión de fórmula en H (precio final con IVA) al desmarcar casilla
+if (col === 5 && fila >= 8 && fila <= 17) {
+  const valorCasilla = e.range.getValue();
+  const celdaH = hoja.getRange(fila, 8); // Columna H
+  const celdaF = hoja.getRange(fila, 6); // Columna F
+
+  if (valorCasilla === true) {
+    // Casilla activada: copiar fórmula en F
+    celdaF.setFormula(`=H${fila}/(1+G${fila}/100)`);
+  } else {
+    // Casilla desactivada: restablecer fórmula en H y limpiar F
+    celdaH.setFormula(`=IF(A${fila}="","",D${fila}*(1+G${fila}/100))`);
+    celdaF.clearContent();
+  }
+} // ⬅️ cierre del if principal
+} // ⬅️ cierre final de la función onEdit
